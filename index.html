@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<title>Flappy Switch</title>
+<style>
+  :root {
+    --bg: #0a0a0a;
+    --text: #f4f7fb;
+    --muted: #9aa8bc;
+    --accent: #e50914;
+  }
+
+  * {
+    box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+    user-select: none;
+  }
+
+  html, body {
+    margin: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: radial-gradient(circle at top, #111827 0%, #0a0a0a 45%, #050505 100%);
+    font-family: Arial, Helvetica, sans-serif;
+    color: var(--text);
+  }
+
+  body {
+    display: grid;
+    place-items: center;
+  }
+
+  .game-wrap {
+    width: min(92vw, calc(92vh * 9 / 16));
+    aspect-ratio: 9 / 16;
+    display: grid;
+    place-items: center;
+    position: relative;
+    filter: drop-shadow(0 20px 40px rgba(0,0,0,0.55));
+  }
+
+  canvas {
+    width: 100%;
+    height: 100%;
+    display: block;
+    border: 1px solid rgba(255,255,255,0.08);
+    border-radius: 18px;
+    background: #08111c;
+  }
+</style>
+</head>
+<body>
+  <div class="game-wrap">
+    <canvas id="game" width="360" height="640" aria-label="Flappy Switch game"></canvas>
+  </div>
+
+<script>
+(() => {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const W = canvas.width;
+  const H = canvas.height;
+
+  const STATE = {
+    START_SCREEN: "start",
+    GAME_PLAY: "play",
+    GAME_OVER: "over"
+  };
+
+  const CONFIG = {
+    gravity: 0.25,
+    lift: -5.0,
+    terminalVelocity: 8.0,
+    pipeGap: 170,
+    pipeSpacing: 220,
+    pipeWidth: 72,
+    pipeSpeed: 2.2,
+    floorHeight: 58,
+    spawnX: W + 80,
+    ledCols: 3,
+    ledRows: 9
+  };
+
+  const storageKey = "flappySwitchHighScore";
+  let highScore = Number(localStorage.getItem(storageKey) || 0);
+
+  let state = STATE.START_SCREEN;
+  let score = 0;
+  let pipes = [];
+  let shakeFrames = 0;
+  let flashFrames = 0;
+  let frameCount = 0;
+  let bgOffset = 0;
+  let circuitOffset = 0;
+
+  const restartButton = {
+    x: W / 2 - 90,
+    y: H / 2 + 88,
+    w: 180,
+    h: 50
+  };
+
+  const player = {
+    x: 92,
+    y: H * 0.42,
+    w: 48,
+    h: 38,
+    vy: 0,
+    angle: 0,
+    wingPhase: 0
+  };
+
+  function resetGame() {
+    score = 0;
+    pipes = [];
+    shakeFrames = 0;
+    flashFrames = 0;
+    frameCount = 0;
+    bgOffset = 0;
+    circuitOffset = 0;
+    player.x = 92;
+    player.y = H * 0.42;
+    player.vy = 0;
+    player.angle = 0;
+    player.wingPhase = 0;
+
+    for (let i = 0; i < 4; i++) {
+      spawnPipe(CONFIG.spawnX + i * CONFIG.pipeSpacing);
+    }
+  }
+
+  function startGame() {
+    resetGame();
+    state = STATE.GAME_PLAY;
+    flap();
+  }
+
+  function gameOver() {
+    if (state !== STATE.GAME_PLAY) return;
+    state = STATE.GAME_OVER;
+    shakeFrames = 16;
+    flashFrames = 10;
+
+    if (score > highScore) {
+      highScore = score;
+      localStorage.setItem(storageKey, String(highScore));
+    }
+  }
+
+  function flap() {
+    player.vy = CONFIG.lift;
+  }
+
+  function spawnPipe(x) {
+    const minTop = 80;
+    const maxTop = H - CONFIG.floorHeight - CONFIG.pipeGap - 120;
+    const gapTop = rand(minTop, maxTop);
+
+    pipes.push({
+      x,
+      w: CONFIG.pipeWidth,
+      gapTop,
+      gapBottom: gapTop + CONFIG.pipeGap,
+      scored: false,
+      ledsSeed: Math.random() * 1000
+    });
+  }
+
+  function ensurePipeContinuity() {
+    if (pipes.length === 0) {
+      spawnPipe(CONFIG.spawnX);
+      return;
+    }
+
+    const lastPipe = pipes[pipes.length - 1];
+    while (lastPipe && (lastPipe.x < W + 40 || pipes[pipes.length - 1].x < W + 40)) {
+      const rightMost = pipes[pipes.length - 1];
+      spawnPipe(rightMost.x + CONFIG.pipeSpacing);
+      if (pipes.length > 20) break;
+    }
+  }
+
+  function rand(min, max) {
+    return Math.random() * (max - min) + min;
+  }
+
+  function clamp(v, min, max) {
+    return Math.max(min, Math.min(max, v));
+  }
+
+  function pointerPos(ev) {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = W / rect.width;
+    const scaleY = H / rect.height;
+    return {
+      x: (ev.clientX - rect.left) * scaleX,
+      y: (ev.clientY - rect.top) * scaleY
+    };
+  }
+
+  function inRect(px, py, r) {
+    return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+  }
+
+  canvas.addEventListener("pointerdown", (ev) => {
+    ev.preventDefault();
+    const p = pointerPos(ev);
+
+    if (state === STATE.START_SCREEN) {
+      startGame();
+      return;
+    }
+
+    if (state === STATE.GAME_PLAY) {
+      flap();
+      return;
+    }
+
+    if (state === STATE.GAME_OVER) {
+      if (inRect(p.x, p.y, restartButton)) {
+        startGame();
+      }
+    }
+  }, { passive: false });
+
+  function update() {
+    frameCount++;
+    bgOffset = (bgOffset + 0.45) % 40;
+    circuitOffset = (circuitOffset + 0.8) % 80;
+
+    if (state !== STATE.GAME_PLAY) {
+      player.wingPhase += 0.12;
+      if (state === STATE.START_SCREEN) {
+        const bob = Math.sin(frameCount * 0.08) * 0.35;
+        player.angle = bob * 0.2;
+      }
+      if (shakeFrames > 0) shakeFrames--;
+      if (flashFrames > 0) flashFrames--;
+      return;
+    }
+
+    player.vy += CONFIG.gravity;
+    player.vy = Math.min(player.vy, CONFIG.terminalVelocity);
+    player.y += player.vy;
+    player.wingPhase += 0.35 + Math.min(Math.abs(player.vy) * 0.02, 0.2);
+
+    const t = clamp((player.vy + 5) / 13, 0, 1);
+    player.angle = lerp(-0.35, 0.70, t);
+
+    for (let i = 0; i < pipes.length; i++) {
+      const pipe = pipes[i];
+      pipe.x -= CONFIG.pipeSpeed;
+
+      if (!pipe.scored && player.x > pipe.x + pipe.w / 2) {
+        pipe.scored = true;
+        score++;
+      }
+    }
+
+    while (pipes.length && pipes[0].x + pipes[0].w < -20) {
+      pipes.shift();
+    }
+
+    const rightMostPipe = pipes[pipes.length - 1];
+    if (!rightMostPipe || rightMostPipe.x <= W - CONFIG.pipeSpacing + 40) {
+      const nextX = rightMostPipe ? rightMostPipe.x + CONFIG.pipeSpacing : CONFIG.spawnX;
+      spawnPipe(nextX);
+    }
+
+    if (checkCollision()) {
+      gameOver();
+    }
+
+    if (shakeFrames > 0) shakeFrames--;
+    if (flashFrames > 0) flashFrames--;
+  }
+
+  function checkCollision() {
+    const bounds = getPlayerBounds();
+
+    if (bounds.y + bounds.h >= H - CONFIG.floorHeight) return true;
+    if (bounds.y <= 0) return true;
+
+    for (let i = 0; i < pipes.length; i++) {
+      const p = pipes[i];
+
+      const topRect = { x: p.x, y: 0, w: p.w, h: p.gapTop };
+      const botRect = { x: p.x, y: p.gapBottom, w: p.w, h: H - CONFIG.floorHeight - p.gapBottom };
+
+      if (aabb(bounds, topRect) || aabb(bounds, botRect)) {
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  function getPlayerBounds() {
+    return {
+      x: player.x - player.w * 0.42,
+      y: player.y - player.h * 0.42,
+      w: player.w * 0.84,
+      h: player.h * 0.84
+    };
+  }
+
+  function aabb(a, b) {
+    return (
+      a.x < b.x + b.w &&
+      a.x + a.w > b.x &&
+      a.y < b.y + b.h &&
+      a.y + a.h > b.y
+    );
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function drawBackground() {
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, "#0a1624");
+    grad.addColorStop(0.55, "#07111c");
+    grad.addColorStop(1, "#04080d");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, W, H);
+
+    drawDigitalGrid();
+    drawCircuitLines();
+  }
+
+  function drawDigitalGrid() {
+    ctx.save();
+    ctx.strokeStyle = "rgba(44, 91, 155, 0.17)";
+    ctx.lineWidth = 1;
+
+    for (let x = -40; x <= W + 40; x += 20) {
+      ctx.beginPath();
+      ctx.moveTo(x + bgOffset, 0);
+      ctx.lineTo(x + bgOffset, H);
+      ctx.stroke();
+    }
+
+    for (let y = -40; y <= H + 40; y += 20) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = "rgba(96, 168, 255, 0.06)";
+    for (let x = -80; x <= W + 80; x += 80) {
+      ctx.beginPath();
+      ctx.moveTo(x + bgOffset * 1.7, 0);
+      ctx.lineTo(x + bgOffset * 1.7, H);
+      ctx.stroke();
+    }
+
+    for (let y = -80; y <= H + 80; y += 80) {
+      ctx.beginPath();
+      ctx.moveTo(0, y);
+      ctx.lineTo(W, y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawCircuitLines() {
+    ctx.save();
+    ctx.strokeStyle = "rgba(0, 184, 255, 0.08)";
+    ctx.lineWidth = 2;
+
+    for (let i = 0; i < 7; i++) {
+      const y = 50 + i * 84 + Math.sin((frameCount + i * 13) * 0.015) * 4;
+      const shift = (circuitOffset + i * 29) % 90;
+      ctx.beginPath();
+      ctx.moveTo(-30 + shift, y);
+      ctx.lineTo(70 + shift, y);
+      ctx.lineTo(90 + shift, y + 18);
+      ctx.lineTo(170 + shift, y + 18);
+      ctx.lineTo(190 + shift, y - 10);
+      ctx.lineTo(300 + shift, y - 10);
+      ctx.stroke();
+
+      for (let n = 0; n < 4; n++) {
+        const px = 25 + shift + n * 72;
+        const py = y + (n % 2 ? 18 : -10);
+        ctx.fillStyle = "rgba(115, 214, 255, 0.12)";
+        ctx.beginPath();
+        ctx.arc(px, py, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawPipe(pipe) {
+    drawRack(pipe.x, 0, pipe.w, pipe.gapTop, pipe.ledsSeed);
+    drawRack(pipe.x, pipe.gapBottom, pipe.w, H - CONFIG.floorHeight - pipe.gapBottom, pipe.ledsSeed + 200);
+  }
+
+  function drawRack(x, y, w, h, seed) {
+    if (h <= 0) return;
+
+    const bodyGrad = ctx.createLinearGradient(x, y, x + w, y);
+    bodyGrad.addColorStop(0, "#1b212c");
+    bodyGrad.addColorStop(0.5, "#313948");
+    bodyGrad.addColorStop(1, "#121821");
+
+    ctx.fillStyle = bodyGrad;
+    roundRect(ctx, x, y, w, h, 6, true, false);
+
+    ctx.strokeStyle = "rgba(255,255,255,0.05)";
+    ctx.lineWidth = 1;
+    roundRect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 6, false, true);
+
+    ctx.fillStyle = "rgba(255,255,255,0.05)";
+    ctx.fillRect(x + 8, y + 8, w - 16, 4);
+
+    const panelTop = y + 18;
+    const panelBottom = y + h - 18;
+    const rowSpace = (panelBottom - panelTop) / CONFIG.ledRows;
+
+    for (let row = 0; row < CONFIG.ledRows; row++) {
+      const py = panelTop + row * rowSpace;
+      ctx.fillStyle = "rgba(255,255,255,0.04)";
+      ctx.fillRect(x + 8, py, w - 16, 2.5);
+
+      for (let col = 0; col < CONFIG.ledCols; col++) {
+        const px = x + 16 + col * ((w - 32) / (CONFIG.ledCols - 1));
+        const flicker = Math.sin(frameCount * 0.14 + seed + row * 0.7 + col * 1.9);
+        const isGreen = ((row + col) % 3 !== 0);
+        const alpha = 0.35 + Math.max(0, flicker) * 0.55;
+
+        ctx.beginPath();
+        ctx.arc(px, py + 8, 2.5, 0, Math.PI * 2);
+        ctx.fillStyle = isGreen
+          ? `rgba(70, 255, 120, ${alpha})`
+          : `rgba(255, 80, 80, ${alpha * 0.9})`;
+        ctx.fill();
+
+        ctx.beginPath();
+        ctx.arc(px, py + 8, 5.5, 0, Math.PI * 2);
+        ctx.fillStyle = isGreen
+          ? `rgba(70, 255, 120, ${alpha * 0.08})`
+          : `rgba(255, 80, 80, ${alpha * 0.08})`;
+        ctx.fill();
+      }
+    }
+
+    ctx.fillStyle = "rgba(255,255,255,0.06)";
+    ctx.fillRect(x + w - 10, y + 8, 2, h - 16);
+  }
+
+  function drawPlayer() {
+    ctx.save();
+    ctx.translate(player.x, player.y);
+    ctx.rotate(player.angle);
+
+    const flap = Math.sin(player.wingPhase) * 0.65;
+    const leftWingAngle = -0.45 + flap * 0.55;
+    const rightWingAngle = 0.45 - flap * 0.55;
+
+    drawWing(-player.w * 0.58, 0, true, leftWingAngle);
+    drawWing(player.w * 0.58, 0, false, rightWingAngle);
+
+    const bodyX = -player.w / 2;
+    const bodyY = -player.h / 2;
+
+    const bodyGrad = ctx.createLinearGradient(bodyX, bodyY, bodyX, bodyY + player.h);
+    bodyGrad.addColorStop(0, "#ffffff");
+    bodyGrad.addColorStop(1, "#dfe6ef");
+    ctx.fillStyle = bodyGrad;
+    roundRect(ctx, bodyX, bodyY, player.w, player.h, 7, true, false);
+
+    ctx.strokeStyle = "rgba(30,40,55,0.25)";
+    ctx.lineWidth = 1;
+    roundRect(ctx, bodyX + 0.5, bodyY + 0.5, player.w - 1, player.h - 1, 7, false, true);
+
+    ctx.fillStyle = "#cfd6e2";
+    ctx.fillRect(bodyX + 5, bodyY + 7, player.w - 10, 5);
+
+    ctx.fillStyle = "#bfc8d6";
+    ctx.fillRect(bodyX + 6, bodyY + player.h - 11, player.w - 12, 4);
+
+    for (let i = 0; i < 5; i++) {
+      ctx.fillStyle = i % 2 ? "#aeb9c8" : "#d8e0ea";
+      ctx.fillRect(bodyX + 6 + i * 7.4, bodyY + 16, 5, 2.4);
+    }
+
+    drawFortinetMark(0, 0, 16, 10);
+
+    ctx.fillStyle = "#dfe6ef";
+    ctx.fillRect(bodyX + player.w - 6, bodyY + 10, 3, player.h - 20);
+    ctx.fillRect(bodyX + 3, bodyY + 10, 3, player.h - 20);
+
+    ctx.restore();
+  }
+
+  function drawWing(offsetX, offsetY, left, angle) {
+    ctx.save();
+    ctx.translate(offsetX, offsetY);
+    ctx.rotate(left ? -angle : angle);
+
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.quadraticCurveTo(left ? -16 : 16, -8, left ? -24 : 24, 0);
+    ctx.quadraticCurveTo(left ? -16 : 16, 9, 0, 2);
+    ctx.closePath();
+
+    const wingGrad = ctx.createLinearGradient(0, -8, 0, 10);
+    wingGrad.addColorStop(0, "#ffffff");
+    wingGrad.addColorStop(1, "#d8dee8");
+    ctx.fillStyle = wingGrad;
+    ctx.fill();
+
+    ctx.strokeStyle = "rgba(30,40,55,0.18)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.moveTo(left ? -6 : 6, -4);
+    ctx.lineTo(left ? -15 : 15, 0);
+    ctx.lineTo(left ? -6 : 6, 4);
+    ctx.strokeStyle = "rgba(120,130,145,0.25)";
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function drawFortinetMark(cx, cy, w, h) {
+    const r = "#d71920";
+    const gap = 1.5;
+    const bw = (w - gap * 2) / 3;
+    const bh = (h - gap) / 2;
+    const startX = cx - w / 2;
+    const startY = cy - h / 2;
+
+    ctx.fillStyle = r;
+    ctx.fillRect(startX, startY, bw, bh);
+    ctx.fillRect(startX + bw + gap, startY, bw, bh);
+    ctx.fillRect(startX + (bw + gap) * 2, startY, bw, bh);
+    ctx.fillRect(startX, startY + bh + gap, bw, bh);
+    ctx.fillRect(startX + (bw + gap) * 2, startY + bh + gap, bw, bh);
+  }
+
+  function drawFloor() {
+    const y = H - CONFIG.floorHeight;
+
+    const grad = ctx.createLinearGradient(0, y, 0, H);
+    grad.addColorStop(0, "#141a23");
+    grad.addColorStop(1, "#090d13");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y, W, CONFIG.floorHeight);
+
+    ctx.fillStyle = "rgba(94, 130, 185, 0.14)";
+    ctx.fillRect(0, y, W, 3);
+
+    ctx.strokeStyle = "rgba(160, 220, 255, 0.08)";
+    ctx.lineWidth = 1;
+
+    for (let x = -40; x < W + 40; x += 20) {
+      ctx.beginPath();
+      ctx.moveTo(x + (bgOffset * 2), y);
+      ctx.lineTo(x + 12 + (bgOffset * 2), H);
+      ctx.stroke();
+    }
+
+    for (let x = 8; x < W; x += 28) {
+      ctx.fillStyle = "rgba(0,255,180,0.14)";
+      ctx.fillRect((x + frameCount * 1.5) % W, y + 14, 6, 6);
+    }
+  }
+
+  function drawHUD() {
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    ctx.font = "bold 42px Arial";
+    ctx.fillStyle = "rgba(255,255,255,0.96)";
+    ctx.fillText(String(score), W / 2, 22);
+
+    ctx.font = "bold 14px Arial";
+    ctx.fillStyle = "rgba(215, 225, 240, 0.75)";
+    ctx.fillText(`HIGH SCORE ${highScore}`, W / 2, 68);
+  }
+
+  function drawStartScreen() {
+    drawPanel(W / 2 - 132, 80, 264, 178);
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+
+    ctx.font = "bold 34px Arial";
+    ctx.fillStyle = "#f7fbff";
+    ctx.fillText("FLAPPY", W / 2, 104);
+
+    ctx.fillStyle = "#e50914";
+    ctx.fillText("SWITCH", W / 2, 142);
+
+    ctx.font = "bold 14px Arial";
+    ctx.fillStyle = "#b2bfd0";
+    ctx.fillText(`HIGH SCORE ${highScore}`, W / 2, 198);
+
+    drawButton(W / 2 - 100, 286, 200, 52, "CLICK TO BOOT UP", false);
+
+    ctx.font = "13px Arial";
+    ctx.fillStyle = "rgba(230,238,248,0.72)";
+    ctx.fillText("tap or click to lift", W / 2, 352);
+  }
+
+  function drawGameOverOverlay() {
+    ctx.save();
+
+    ctx.fillStyle = "rgba(0,0,0,0.46)";
+    ctx.fillRect(0, 0, W, H);
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+
+    ctx.font = "bold 58px Arial";
+    ctx.fillStyle = "rgba(255,40,40,0.15)";
+    ctx.fillText("WASTED", W / 2 + 3, H / 2 - 74 + 3);
+
+    ctx.fillStyle = "#ff3535";
+    ctx.fillText("WASTED", W / 2, H / 2 - 74);
+
+    drawPanel(W / 2 - 120, H / 2 - 20, 240, 118);
+
+    ctx.font = "bold 18px Arial";
+    ctx.fillStyle = "#f4f8ff";
+    ctx.fillText(`SCORE ${score}`, W / 2, H / 2 + 8);
+
+    ctx.font = "bold 14px Arial";
+    ctx.fillStyle = "#b5c0cf";
+    ctx.fillText(`HIGH SCORE ${highScore}`, W / 2, H / 2 + 38);
+
+    drawButton(restartButton.x, restartButton.y, restartButton.w, restartButton.h, "SYSTEM REBOOT", true);
+
+    ctx.restore();
+  }
+
+  function drawPanel(x, y, w, h) {
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, "rgba(16, 22, 30, 0.92)");
+    grad.addColorStop(1, "rgba(8, 12, 18, 0.92)");
+    ctx.fillStyle = grad;
+    roundRect(ctx, x, y, w, h, 14, true, false);
+
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    roundRect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 14, false, true);
+  }
+
+  function drawButton(x, y, w, h, label, active) {
+    const grad = ctx.createLinearGradient(x, y, x, y + h);
+    grad.addColorStop(0, active ? "#e11d2e" : "#121a26");
+    grad.addColorStop(1, active ? "#b60d1d" : "#0c121b");
+
+    ctx.fillStyle = grad;
+    roundRect(ctx, x, y, w, h, 12, true, false);
+
+    ctx.strokeStyle = active ? "rgba(255,255,255,0.18)" : "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    roundRect(ctx, x + 0.5, y + 0.5, w - 1, h - 1, 12, false, true);
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.font = "bold 15px Arial";
+    ctx.fillStyle = "#f6f9ff";
+    ctx.fillText(label, x + w / 2, y + h / 2 + 1);
+  }
+
+  function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+    const radius = Math.min(r, w / 2, h / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + radius, y);
+    ctx.arcTo(x + w, y, x + w, y + h, radius);
+    ctx.arcTo(x + w, y + h, x, y + h, radius);
+    ctx.arcTo(x, y + h, x, y, radius);
+    ctx.arcTo(x, y, x + w, y, radius);
+    ctx.closePath();
+    if (fill) ctx.fill();
+    if (stroke) ctx.stroke();
+  }
+
+  function render() {
+    ctx.clearRect(0, 0, W, H);
+
+    let shakeX = 0;
+    let shakeY = 0;
+    if (shakeFrames > 0) {
+      shakeX = (Math.random() - 0.5) * 10;
+      shakeY = (Math.random() - 0.5) * 10;
+    }
+
+    ctx.save();
+    ctx.translate(shakeX, shakeY);
+
+    drawBackground();
+
+    for (let i = 0; i < pipes.length; i++) {
+      drawPipe(pipes[i]);
+    }
+
+    drawFloor();
+    drawPlayer();
+
+    if (state === STATE.GAME_PLAY || state === STATE.GAME_OVER) {
+      drawHUD();
+    }
+
+    if (state === STATE.START_SCREEN) {
+      drawStartScreen();
+    }
+
+    ctx.restore();
+
+    if (flashFrames > 0) {
+      ctx.fillStyle = `rgba(255,255,255,${flashFrames * 0.03})`;
+      ctx.fillRect(0, 0, W, H);
+    }
+
+    if (state === STATE.GAME_OVER) {
+      drawGameOverOverlay();
+    }
+  }
+
+  function loop() {
+    update();
+    render();
+    requestAnimationFrame(loop);
+  }
+
+  resetGame();
+  loop();
+})();
+</script>
+</body>
+</html>
